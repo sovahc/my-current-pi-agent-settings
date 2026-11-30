@@ -5,12 +5,21 @@
  * while it works, and the reset carries over a single line pointing at it. Nothing is inlined, so
  * the handover costs one line of context whatever the length of the record.
  *
+ * The pointer reaches the model as a compaction summary, inside the fixed frame pi adds around one
+ * (`COMPACTION_SUMMARY_PREFIX`). Qwen takes that frame for a summarized session and wanders off
+ * instead of opening the file: without compaction-summary-unwrap.ts next to this file, which strips
+ * the frame on the way out, the reset fails. The other models are not tested.
+ *
  * The file is checked when the tool is called, not at the turn boundary: a reset pointing at a
  * missing file has already discarded the only conversation that knew where the work stood.
  *
  * Context-usage marks ride on the same boundary: the model does not see the footer percentage, so each
  * crossed level (50, 60, 70, 80, 90%) is announced once as a user-role message. The last three tell it
  * to wrap up, the last one to save and call `done`.
+ *
+ * The task file protocol sits in long-task.md next to this file: the declaration only points at it, so the
+ * rules cost a read call instead of sitting in every request. Discovery reads *.ts and *.js here, so the
+ * Markdown file is never loaded as an extension.
  */
 
 import {
@@ -20,7 +29,11 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { statSync } from "node:fs";
-import { resolve } from "node:path";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
+
+/** Protocol text of the tool: long, read on demand, out of the declaration and of the system prompt. */
+const PROTOCOL_DOC = join(homedir(), ".pi", "agent", "extensions", "long-task.md");
 
 /** Task file of the reset armed by a `done` call, cleared by the turn boundary that carries it out. */
 let armed: string | null = null;
@@ -64,15 +77,10 @@ const doneTool = defineTool({
 	label: "Done",
 	description:
 		"Resets this context, leaving in it only a pointer to the task.md file with the instruction to read it. "+
-		"Rules of use: task.md holds the list of the project's tasks and subtasks; new tasks and subtasks are appended at the end of the file. "+
-		"Statuses: [ ] not started, [/] in progress, [x] done, [-] dropped on purpose and not to be retried. Exactly one task carries [/], and the file always keeps one line saying what stands done now and what the next step is. "+
-		"A task is checked off immediately after it succeeds. After the status marker, in as few words as possible: how the task was done, and what must not be repeated so as not to waste time. "+
-		"The file is kept in English unless specified otherwise. "+
-		"When the harness warns that context usage has crossed 70%, bring the task file up to date at once, the in-progress line included; the warning at 90% orders the work results saved and done called. "+
-		"If the file grows so large that reading it costs repeated calls, trim the older entries that are too detailed.",
+		"The task file protocol - its format, statuses, what to record and when - lives in " + PROTOCOL_DOC + ": "+
+		"read that file before creating or editing a task file, and read it again after a reset, which leaves nothing but the pointer.",
 	promptSnippet: "Discard this context and continue the work from a task.md file",
 	promptGuidelines: [
-		"Keep the task file current while you work, not only before a done call: the task in the words it was given, the constraints that still hold, what is done and verified, where the work stands, the next steps, the file paths that matter, any process still running.",
 		"Call done alone, or last in a tool batch, and never twice in a row: after it you are already continuing from the task file.",
 	],
 	parameters: Type.Object({

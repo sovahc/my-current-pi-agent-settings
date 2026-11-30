@@ -2,8 +2,8 @@ import { Type } from "@mariozechner/pi-ai";
 import { DEFAULT_MAX_BYTES, defineTool, formatSize, type ExtensionAPI } from "@mariozechner/pi-coding-agent";
 import fs from 'fs';
 import type { Download, Page, Response } from 'playwright';
-import { getBrowserAndContext, openBackgroundPage } from './browser';
-import { extractPageContent, htmlToMarkdown } from './web_md_core';
+import { getBrowserAndContext, openBackgroundPage } from './lib/browser';
+import { extractPageContent, htmlToMarkdown } from './lib/web_md_core';
 
 // Image types the framework inlines without converting (pi-coding-agent utils/image-process.js:7).
 // normalizeToolResultImages hands back a block it could not convert (utils/tool-result-images.js:33),
@@ -26,15 +26,13 @@ const DOWNLOADED_TYPES: Record<string, string> = {
 const webReadMdTool = defineTool({
 	name: "web_read_md",
 	label: "Web Read MD",
-	description: `Read a web page as Markdown.
-Unlike web_read this keeps GitHub-flavored tables, hyperlinks and image URLs.
-Use it for pages whose content is tables, images or link lists; use web_read for prose.
-Set raw for a URL that is not an HTML page — JSON, CSV/TSV, XML, NDJSON, plain text — and it returns the body verbatim; raw on an image URL returns the image itself.
+	description: `Read a web page as Markdown, keeping tables, hyperlinks and image URLs; use it for pages whose content is tables, images or link lists.
+Set raw for a URL that is not an HTML page and the body comes back verbatim; raw on an image URL returns the image itself.
 Supports offset/limit for chunked reading.`,
 	parameters: Type.Object({
 		url: Type.String({ description: "The URL of the page to read" }),
 		raw: Type.Optional(Type.Boolean({
-			description: `Return the response body verbatim, with no Markdown conversion. Use for URLs that are not HTML pages: JSON, CSV/TSV, XML, NDJSON, plain text. JSON is re-indented so that offset/limit can page through minified API output. image/png, image/jpeg, image/gif and image/webp are returned as an image attachment; any other binary type is refused with its Content-Type.`,
+			description: `Return the body verbatim, with no Markdown conversion: JSON, CSV/TSV, XML, NDJSON, plain text. JSON is re-indented so offset/limit can page through minified output; png, jpeg, gif and webp come back as an image attachment, other binary types are refused with their Content-Type.`,
 		})),
 		offset: Type.Optional(Type.Number({
 			description: "Line number to start reading from (1-indexed). Default: 1",
@@ -152,7 +150,7 @@ async function readRawBody(page: Page, response: Response | null, downloaded: Pr
 }
 
 // Minified API JSON is one line, which no offset/limit can page through, so re-indenting is what
-// makes the slicing usable at all. tidyMarkdown() in web_md_core.ts cannot be reused for it:
+// makes the slicing usable at all. tidyMarkdown() in lib/web_md_core.ts cannot be reused for it:
 // one of its passes is /^[ \t]+/gm, which removes the indentation being added here.
 function rawText(body: Buffer, contentType: string): string {
 	const text = body.toString('utf-8').replace(/\r\n?/g, '\n');

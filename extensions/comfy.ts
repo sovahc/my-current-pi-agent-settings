@@ -10,6 +10,9 @@
  * new tokens instead of the whole prompt (a prefill of 190K tokens took 83 s; the restore is a file read).
  * The session files land in Strata's slot_save_path; a SAVE keeps the engine's RAM floor
  * (--conversation-cache-min-free-mib, 512 MiB here because under 1 GiB is free with the model loaded).
+ *
+ * A stage that throws still runs the teardown (free -> load -> restore): the card and the conversation
+ * are left as they were found, otherwise the next request pays the full prefill or fails on min_free_vram.
  */
 
 import { defineTool, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -129,6 +132,63 @@ function toApiPrompt(ui: UiWorkflow, info: ObjectInfo): ApiPrompt {
 		prompt[String(n.id)] = { class_type: n.type, inputs };
 	}
 	return prompt;
+}
+
+const PRIMITIVE = /^Primitive/;
+
+/** Graph-only nodes: the conversion bakes their value into the consumer instead of making an API node. */
+function primitiveNodes(ui: UiWorkflow): Map<string, UiNode> {
+	return new Map(ui.nodes.filter((n) => PRIMITIVE.test(n.type)).map((n) => [String(n.id), n]));
+}
+
+/**
+ * An override aimed at a Primitive node has no place in the prompt, so it goes into a copy of the graph
+ * and that copy is converted again. A Primitive carries exactly one widget, whatever it is called.
+ */
+function withPrimitives(ui: UiWorkflow, overrides: Overrides): UiWorkflow {
+	const primitives = primitiveNodes(ui);
+	const hit = Object.keys(overrides).filter((id) => primitives.has(id));
+	if (hit.length === 0) return ui;
+	const graph = structuredClone(ui);
+	for (const id of hit) graph.nodes.find((n) => String(n.id) === id)!.widgets_values = [Object.values(overrides[id])[0]];
+	return graph;
+}
+
+/** Where a skipped node's value goes, so a rejected override can name the id that works. */
+function consumers(ui: UiWorkflow, id: number): string[] {
+	const out: string[] = [];
+	for (const l of ui.links ?? []) {
+		if (l[1] !== id) continue;
+		const target = ui.nodes.find((n) => n.id === l[3]);
+		const slot = target?.inputs?.find((s) => s.link === l[0]);
+		if (target && slot) out.push(`#${target.id} ${target.type}.${slot.name}`);
+	}
+	return out;
+}
+
+/**
+ * An override for a node the conversion skips would be dropped in silence, which on these workflows means
+ * rendering the prompt left in the file. Only the graph is needed to see it, so this runs before the unload.
+ */
+function checkOverrides(ui: UiWorkflow, overrides: Overrides, jobs: Overrides[]): void {
+	const primitives = primitiveNodes(ui);
+	const byId = new Map(ui.nodes.map((n) => [String(n.id), n]));
+	const bad = new Set<string>();
+	for (const ov of [overrides, ...jobs]) {
+		for (const id of Object.keys(ov)) {
+			const n = byId.get(id);
+			if (n && (primitives.has(id) || n.mode !== 2 && !FRONTEND_ONLY.test(n.type))) continue;
+			bad.add(id);
+		}
+	}
+	if (bad.size === 0) return;
+	const lines = [...bad].map((id) => {
+		const n = byId.get(id);
+		if (!n) return `  "${id}": no such node in the workflow`;
+		const used = consumers(ui, n.id);
+		return `  "${id}" (${n.type}${n.mode === 2 ? ", muted" : ""}) is not an API node${used.length ? `: set ${used.join(", ")} instead` : ": nothing reads it"}`;
+	});
+	throw new Error(`overrides name nodes the prompt has no place for:\n${lines.join("\n")}`);
 }
 
 function withOverrides(prompt: ApiPrompt, base: Overrides, job: Overrides): ApiPrompt {
@@ -296,20 +356,22 @@ function oneAtATime<T>(run: () => Promise<T>): Promise<T> {
 const comfyTool = defineTool({
 	name: "comfy",
 	label: "ComfyUI",
+	// Used rarely and its declaration costs ~300 tokens in every request: tool_search loads it on demand.
+	exposure: "deferred",
 	description:
-		"Run ComfyUI workflows on the GPU the Strata LLM server shares, and return the output files, images inlined. " +
-		"The call is the whole batch: the LLM's conversation goes to a file (POST /slots/0?action=save), the model is " +
-		"unloaded (POST /unload: ~22 GB VRAM and ~52 GB RAM free in a second), ComfyUI runs every job and drops its " +
-		"models (POST /free; it stays up at ~0.5 GB VRAM), the model loads again (POST /load) and the conversation is " +
-		"restored from that file (POST /slots/0?action=restore), so the next request reads only its new tokens instead " +
-		"of the whole prompt. workflow: a saved UI workflow by name or path (default " +
-		"dir ~/ComfyUI/user/default/workflows) or an API-format prompt; node ids are the UI's. set: {nodeId: {input: " +
-		"value}} for every job. jobs: one entry per queued prompt, each a {nodeId: {input: value}} of its own, e.g. " +
-		'[{"484": {"prompt": "a fox"}}, {"484": {"prompt": "an owl"}, "489": {"seed": 7}}]. A refused job returns ' +
-		"ComfyUI's node_errors with the converted inputs of those nodes: bypass the node in the workflow file (mode 4) " +
-		"or edit it, then call again. Files land where the workflow's Save node puts them (~/ComfyUI/output/...); " +
-		"PreviewImage writes to temp/, which the next ComfyUI start wipes, so save with SaveImage. " +
-		"Subgraphs are refused: unwrap them in the ComfyUI UI once.",
+		// The save/unload/free/load/restore sequence lives in this file's header comment; the model only
+		// needs to know the LLM is unloaded while the call runs. promptGuidelines below never reach the
+		// model while SYSTEM.md replaces the base prompt, so the rules that matter are here too.
+		"Run ComfyUI workflows on the GPU shared with the LLM server: the LLM is unloaded while the call runs, " +
+		"so plan a whole generation cycle first and pass every prompt or seed of it as jobs in one call; never " +
+		"call comfy alongside other tools or twice in a turn. workflow: a saved UI workflow by name or path " +
+		"(default dir ~/ComfyUI/user/default/workflows) or an API-format prompt; node ids are the UI's. " +
+		"set: {nodeId: {input: value}} for every job; jobs: one {nodeId: {input: value}} per queued prompt. " +
+		"A refused job returns ComfyUI's node_errors: bypass the failing node in the workflow file (mode 4) or " +
+		"edit it, then call again. Files land where the workflow's Save node puts them (~/ComfyUI/output/...); " +
+		"PreviewImage writes to temp/, which the next ComfyUI start wipes, so save with SaveImage. Subgraphs are " +
+		"refused: unwrap them in the ComfyUI UI once. Look at the inlined images (for video, frames cut with " +
+		"ffmpeg) before showing the result to the user.",
 	promptSnippet: "Run ComfyUI image and video workflows on the shared GPU (unloads the LLM server for the run)",
 	promptGuidelines: [
 		"Plan a whole generation cycle before calling comfy and pass every prompt or seed of it as jobs in one call: while it runs the LLM server is unloaded, so nothing can be thought or fixed until it returns.",
@@ -340,26 +402,49 @@ const comfyTool = defineTool({
 			const timeoutMs = (params.timeout_min ?? 30) * 60_000;
 			const loaded = loadWorkflow(params.workflow.replace(/^@/, ""), ctx?.cwd ?? process.cwd());
 			const isUi = (w: UiWorkflow | ApiPrompt): w is UiWorkflow => Array.isArray((w as UiWorkflow).nodes);
-			const saved = (await stage("saving the conversation", saveConversation)).startsWith("conversation saved");
-			await stage("unloading the LLM server", unloadStrata);
-			await stage("ComfyUI", ensureComfy);
-			const info = isUi(loaded) ? ((await call(`${COMFY}/object_info`, undefined, 60_000)) as ObjectInfo) : {};
-			const prompt = isUi(loaded) ? toApiPrompt(loaded, info) : loaded;
-			say(`rendering ${jobs.length} job${jobs.length > 1 ? "s" : ""}...`);
-			const results: { text: string; files: string[] }[] = [];
-			for (const [i, job] of jobs.entries()) {
-				const started = Date.now();
-				const result = await runJob(withOverrides(prompt, overrides, job), started + timeoutMs, signal,
-					() => say(`rendering job ${i + 1}/${jobs.length}, ${((Date.now() - started) / 1000).toFixed(0)}s`));
-				results.push(result);
-				if (!result.text.startsWith("done")) break;
-				stages.push(`job ${i + 1} ${((Date.now() - started) / 1000).toFixed(0)}s`);
+			const graph = isUi(loaded) ? loaded : null;
+			if (graph) checkOverrides(graph, overrides, jobs);
+			// Set once the engine is actually off the card: before that there is nothing to give back.
+			let unloaded = false;
+			let saved = false;
+			const teardown = async () => {
+				if (!unloaded) return;
+				try {
+					await stage("freeing ComfyUI models", freeComfy);
+					// /load is a no-op when the engine is already up (serve/server.py:5036), so putting the
+					// card back is always cheap; only the cache restore needs a saved session file.
+					await stage("loading the LLM server", loadStrata);
+					if (saved) await stage("restoring the conversation", restoreConversation);
+				} catch (error) {
+					// Never throws: the failure it follows is the one worth reporting.
+					stages.push(`teardown failed (${error instanceof Error ? error.message : String(error)})`);
+				}
+			};
+
+			let results: { text: string; files: string[] }[] = [];
+			try {
+				saved = (await stage("saving the conversation", saveConversation)).startsWith("conversation saved");
+				await stage("unloading the LLM server", unloadStrata);
+				unloaded = true;
+				await stage("ComfyUI", ensureComfy);
+				const info = graph ? ((await call(`${COMFY}/object_info`, undefined, 60_000)) as ObjectInfo) : {};
+				// Per job, because a Primitive override lives in the graph: such a job converts its own copy.
+				const promptFor = (job: Overrides): ApiPrompt =>
+					graph ? toApiPrompt(withPrimitives(graph, { ...overrides, ...job }), info) : (loaded as ApiPrompt);
+				say(`rendering ${jobs.length} job${jobs.length > 1 ? "s" : ""}...`);
+				for (const [i, job] of jobs.entries()) {
+					const started = Date.now();
+					const result = await runJob(withOverrides(promptFor(job), overrides, job), started + timeoutMs, signal,
+						() => say(`rendering job ${i + 1}/${jobs.length}, ${((Date.now() - started) / 1000).toFixed(0)}s`));
+					results.push(result);
+					if (!result.text.startsWith("done")) break;
+					stages.push(`job ${i + 1} ${((Date.now() - started) / 1000).toFixed(0)}s`);
+				}
+			} catch (error) {
+				await teardown();
+				throw new Error(`${error instanceof Error ? error.message : String(error)}. Stages: ${stages.join("; ")}`);
 			}
-			await stage("freeing ComfyUI models", freeComfy);
-			if (saved) {
-				await stage("loading the LLM server", loadStrata);
-				await stage("restoring the conversation", restoreConversation);
-			}
+			await teardown();
 
 			const text = [
 				`${stages.join("; ")}.`,

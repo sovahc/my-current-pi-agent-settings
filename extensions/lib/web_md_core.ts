@@ -112,7 +112,3 @@ function tidyMarkdown(md: string): string {
 		.trim();
 }
 
-// pi loads every *.ts in this directory as an extension and complains when a file
-// exports no factory; browser.ts carries the same empty export for this reason.
-export default function (pi: unknown) {
-}

@@ -122,6 +122,3 @@ export async function getBrowserAndContext() {
 		throw new Error(`Failed to connect to browser at ${CDP_URL}. Make sure the browser is running with --remote-debugging-port=9222. Original error: ${error.message}`);
 	}
 }
-
-export default function (pi: ExtensionAPI) {
-}
