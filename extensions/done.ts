@@ -14,8 +14,7 @@
  * missing file has already discarded the only conversation that knew where the work stood.
  *
  * Context-usage marks ride on the same boundary: the model does not see the footer percentage, so each
- * crossed level (50, 60, 70, 80, 90%) is announced once as a user-role message. The last three tell it
- * to wrap up, the last one to save and call `done`.
+ * crossed level (50, 60, 70, 80, 90%) is announced once as a user-role message.
  *
  * The task file protocol sits in long-task.md next to this file: the declaration only points at it, so the
  * rules cost a read call instead of sitting in every request. Discovery reads *.ts and *.js here, so the
@@ -42,9 +41,9 @@ let armed: string | null = null;
 const LEVELS: ReadonlyArray<{ percent: number; text: string }> = [
 	{ percent: 50, text: "[Harness info: Context usage crossed 50%]" },
 	{ percent: 60, text: "[Harness info: Context usage crossed 60%]" },
-	{ percent: 70, text: "[Harness warning: Context usage crossed 70%. Bring the task file up to date now, then finish the current step]" },
-	{ percent: 80, text: "[Harness warning: Context usage crossed 80%. Finish the current step and update the task file; start nothing new]" },
-	{ percent: 90, text: "[Harness warning: Context usage crossed 90%. Save the work results to the task file and call done now]" },
+	{ percent: 70, text: "[Harness info: Context usage crossed 70%]" },
+	{ percent: 80, text: "[Harness info: Context usage crossed 80%]" },
+	{ percent: 90, text: "[Harness info: Context usage crossed 90%]" },
 ];
 
 /** Highest level announced in the current context, -1 below the first one; follows the usage back down after a reset. */
