@@ -9,10 +9,8 @@ const SEARCH_ENGINES: Record<string, { url: string; domain: string; forbiddenDom
 		forbiddenDomains: ['youtube.com', 'youtu.be', 'reddit.com', 'researchgate.com', 'linkedin.com'],
 	},
 	// Brave is a jerk and is gone: its SERP carries no destination URL at all (organic links
-	// are opaque /go/v1#<token> redirects resolved only by a client-side hop), so every
-	// result costs an extra navigation, and after a handful of those hops Brave stops
-	// answering and pushes the query into its chat instead. Google covers the same ground
-	// in one request.
+	// are opaque /go/v1#<token> redirects that only a client-side hop resolves), so every
+	// result costs an extra navigation. Google covers the same ground in one request.
 	// Startpage, Mojeek, SearXNG and Yandex are no use from here either: they answer with a
 	// CAPTCHA or 403. Bing is the only other index that survives, and it answers in ~1.3s.
 	bing: {
