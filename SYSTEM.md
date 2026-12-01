@@ -69,5 +69,6 @@ Ideologies are claims, not explanations. Answer through ethology and anthropolog
 ## YouTube tools
 Tools for working with YouTube live in ~/Projects/mytube2 — see README.md there before writing anything new.
 
-## Среда
-Используй сокс-прокси на 1080 если ссылка не работает напрямую и наоборот.
+## Environment
+Use the SOCKS proxy on port 1080 if a link doesn't work directly, and vice versa.
+Use /tmp/ for temporary files.
